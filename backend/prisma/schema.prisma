@@ -1,0 +1,219 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// 用户表
+model User {
+  id        Int      @id @default(autoincrement())
+  username  String   @unique @db.VarChar(50)
+  email     String   @unique @db.VarChar(100)
+  passwordHash String @map("password_hash") @db.VarChar(255)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  // 关联关系
+  exchangeAccounts ExchangeAccount[]
+  portfolios       Portfolio[]
+
+  @@map("users")
+}
+
+// 交易所账户表
+model ExchangeAccount {
+  id          Int      @id @default(autoincrement())
+  userId      Int      @map("user_id")
+  exchange    Exchange
+  accountName String   @map("account_name") @db.VarChar(50)
+  apiKey      String   @map("api_key") @db.VarChar(255)
+  apiSecret   String   @map("api_secret") @db.VarChar(255)
+  passphrase  String?  @db.VarChar(255) // OKX需要
+  testnet     Boolean  @default(false)
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  // 关联关系
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trades Trade[]
+
+  @@map("exchange_accounts")
+}
+
+// 投资组合表
+model Portfolio {
+  id          Int      @id @default(autoincrement())
+  userId      Int      @map("user_id")
+  name        String   @db.VarChar(100)
+  description String?
+  color       String?  @db.VarChar(7) // hex颜色代码
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  // 关联关系
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trades          Trade[]
+  strategySignals StrategySignal[]
+
+  @@map("portfolios")
+}
+
+// 交易记录表
+model Trade {
+  id                Int      @id @default(autoincrement())
+  portfolioId       Int      @map("portfolio_id")
+  exchangeAccountId Int      @map("exchange_account_id")
+  symbol            String   @db.VarChar(20)
+  side              TradeSide
+  quantity          Decimal  @db.Decimal(20, 8)
+  price             Decimal  @db.Decimal(20, 8)
+  fee               Decimal  @default(0) @db.Decimal(20, 8)
+  feeAsset          String?  @map("fee_asset") @db.VarChar(10)
+  tradeTime         DateTime @map("trade_time")
+  externalId        String?  @map("external_id") @db.VarChar(100) // 交易所的交易ID
+  metadata          Json?    // 额外的交易数据
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  // 关联关系
+  portfolio       Portfolio       @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+  exchangeAccount ExchangeAccount @relation(fields: [exchangeAccountId], references: [id], onDelete: Cascade)
+
+  @@unique([externalId, exchangeAccountId])
+  @@index([portfolioId, symbol, tradeTime])
+  @@index([exchangeAccountId, tradeTime])
+  @@map("trades")
+}
+
+// 策略信号表
+model StrategySignal {
+  id           Int        @id @default(autoincrement())
+  portfolioId  Int        @map("portfolio_id")
+  strategyName String     @map("strategy_name") @db.VarChar(100)
+  symbol       String     @db.VarChar(20)
+  signalType   SignalType @map("signal_type")
+  side         TradeSide
+  quantity     Decimal?   @db.Decimal(20, 8)
+  price        Decimal?   @db.Decimal(20, 8)
+  pnl          Decimal?   @db.Decimal(20, 8)
+  metadata     Json?      // 额外的策略数据
+  timestamp    DateTime
+  processed    Boolean    @default(false) // 是否已处理
+  createdAt    DateTime   @default(now()) @map("created_at")
+
+  // 关联关系
+  portfolio Portfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+
+  @@index([portfolioId, strategyName, timestamp])
+  @@index([timestamp, processed])
+  @@map("strategy_signals")
+}
+
+// 持仓快照表（用于计算PnL）
+model PositionSnapshot {
+  id                Int      @id @default(autoincrement())
+  portfolioId       Int      @map("portfolio_id")
+  exchangeAccountId Int      @map("exchange_account_id")
+  symbol            String   @db.VarChar(20)
+  quantity          Decimal  @db.Decimal(20, 8)
+  avgPrice          Decimal  @map("avg_price") @db.Decimal(20, 8)
+  unrealizedPnl     Decimal  @map("unrealized_pnl") @db.Decimal(20, 8)
+  markPrice         Decimal  @map("mark_price") @db.Decimal(20, 8)
+  snapshotTime      DateTime @map("snapshot_time")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  @@unique([portfolioId, exchangeAccountId, symbol, snapshotTime])
+  @@index([portfolioId, snapshotTime])
+  @@map("position_snapshots")
+}
+
+// 绩效指标表（缓存计算结果）
+model PerformanceMetrics {
+  id              Int      @id @default(autoincrement())
+  portfolioId     Int      @map("portfolio_id")
+  timeframe       String   @db.VarChar(20) // 1d, 7d, 30d, 90d, 1y
+  totalPnl        Decimal  @map("total_pnl") @db.Decimal(20, 8)
+  totalFees       Decimal  @map("total_fees") @db.Decimal(20, 8)
+  winRate         Decimal  @map("win_rate") @db.Decimal(5, 4) // 胜率
+  profitFactor    Decimal  @map("profit_factor") @db.Decimal(10, 4)
+  sharpeRatio     Decimal? @map("sharpe_ratio") @db.Decimal(10, 4)
+  maxDrawdown     Decimal  @map("max_drawdown") @db.Decimal(20, 8)
+  totalTrades     Int      @map("total_trades")
+  profitableTrades Int     @map("profitable_trades")
+  avgWin          Decimal  @map("avg_win") @db.Decimal(20, 8)
+  avgLoss         Decimal  @map("avg_loss") @db.Decimal(20, 8)
+  calculatedAt    DateTime @map("calculated_at")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@unique([portfolioId, timeframe])
+  @@index([portfolioId, calculatedAt])
+  @@map("performance_metrics")
+}
+
+// 系统配置表
+model SystemConfig {
+  id        Int      @id @default(autoincrement())
+  key       String   @unique @db.VarChar(100)
+  value     String
+  type      String   @db.VarChar(20) // string, number, boolean, json
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("system_config")
+}
+
+// 同步日志表
+model SyncLog {
+  id                Int         @id @default(autoincrement())
+  exchangeAccountId Int         @map("exchange_account_id")
+  syncType          SyncType    @map("sync_type")
+  status            SyncStatus
+  startTime         DateTime    @map("start_time")
+  endTime           DateTime?   @map("end_time")
+  recordsProcessed  Int         @default(0) @map("records_processed")
+  errorMessage      String?     @map("error_message")
+  metadata          Json?
+  createdAt         DateTime    @default(now()) @map("created_at")
+
+  @@index([exchangeAccountId, syncType, startTime])
+  @@map("sync_logs")
+}
+
+// 枚举定义
+enum Exchange {
+  BINANCE
+  BYBIT
+  OKX
+}
+
+enum TradeSide {
+  BUY
+  SELL
+}
+
+enum SignalType {
+  OPEN
+  CLOSE
+}
+
+enum SyncType {
+  TRADES
+  POSITIONS
+  BALANCE
+  FULL
+}
+
+enum SyncStatus {
+  PENDING
+  IN_PROGRESS
+  SUCCESS
+  FAILED
+}
